@@ -140,14 +140,14 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
 
     # 10. Suggested Calculations
     # SS = Average * Factor_SS (Months)
-    df['ss_calculated'] = df['average'] * df['config_ss']
+    df['ss_calculated'] = np.ceil(df['average'] * df['config_ss'])
     
     # ROP = (Average * Lead Time Months) + SS
     # Lead time is in days. Convert to months: lead_time / 30
-    df['rop_calculated'] = (df['average'] * (df['config_rop'])) + df['ss_calculated']
+    df['rop_calculated'] = np.ceil((df['average'] * (df['config_rop'])) + df['ss_calculated'])
     
     # Lot = Average * Factor_Lot (Months)
-    df['lot_calculated'] = df['average'] * df['config_max_lot'] + df['rop_calculated']
+    df['lot_calculated'] = np.ceil(df['average'] * df['config_max_lot'] + df['rop_calculated'])
 
     # Service Level Calculation
     
@@ -212,9 +212,9 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
             stability=row['stability'],
             abc=row['abc'],
             xyz=str(row['xyz']),
-            ss_calculated=float(row['ss_calculated']),
-            rop_calculated=float(row['rop_calculated']),
-            lot_calculated=float(row['lot_calculated']),
+            ss_calculated=int(row['ss_calculated']),
+            rop_calculated=int(row['rop_calculated']),
+            lot_calculated=int(row['lot_calculated']),
             accumulated_cost_percent=float(row['accumulated_cost_percent']),
             annual_cost=float(row['annual_cost']),
             cost_percent=float(row['cost_percent']),

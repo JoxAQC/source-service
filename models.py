@@ -44,9 +44,9 @@ class SKUMetrics(BaseModel):
     stability: str
     abc: str
     xyz: str
-    ss_calculated: float
-    rop_calculated: float
-    lot_calculated: float
+    ss_calculated: int
+    rop_calculated: int
+    lot_calculated: int
     accumulated_cost_percent: float
     annual_cost: float
     cost_percent: float
