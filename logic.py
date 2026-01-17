@@ -150,24 +150,21 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
     df['lot_calculated'] = df['average'] * df['config_max_lot'] + df['rop_calculated']
 
     # Service Level Calculation
-    # Variables hardcoded as requested
-    AVG_LT_MONTHS = 0.6
-    STD_LT_MONTHS = 1.2
     
     from statistics import NormalDist
     
     def calculate_service_level(row):
-        # BH6 = AVG_LT_MONTHS (5)
+        # BH6 = avg_lt_months
         # BE6 = std_dev
         # BF6 = average
-        # BG6 = STD_LT_MONTHS (3)
+        # BG6 = std_lt_months
         # Combined Error = SQRT((BH6 * BE6^2) + (BF6^2) * BG6^2)
         
         avg = row['average']
         std = row['std_dev']
         
-        term1 = AVG_LT_MONTHS * (std ** 2)
-        term2 = (avg ** 2) * (STD_LT_MONTHS ** 2)
+        term1 = params.avg_lt_months * (std ** 2)
+        term2 = (avg ** 2) * (params.std_lt_months ** 2)
         
         combined_error = np.sqrt(term1 + term2)
         

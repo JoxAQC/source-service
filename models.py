@@ -21,6 +21,8 @@ class Thresholds(BaseModel):
 class Parameters(BaseModel):
     service_level: float = 95.0
     inventory_days: int = 30
+    avg_lt_months: float = 0.6
+    std_lt_months: float = 1.2
     abc_xyz_matrix: Dict[str, ABCXYZConfig]
     thresholds: Thresholds = Field(default_factory=Thresholds)
 
