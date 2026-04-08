@@ -26,6 +26,12 @@ class Parameters(BaseModel):
     abc_xyz_matrix: Dict[str, ABCXYZConfig]
     thresholds: Thresholds = Field(default_factory=Thresholds)
 
+class SupplierInput(BaseModel):
+    supplier_name: str
+    supplier_price: float
+    lead_time_dias: int
+    lead_time_std_dias: float = 0.0
+
 class SKUInput(BaseModel):
     sku_id: str
     description: str
@@ -33,10 +39,13 @@ class SKUInput(BaseModel):
     unit_cost: float
     lead_time: int
     history: List[float]
+    service_level: Optional[float] = None
+    suppliers: List[SupplierInput] = []
 
 class OptimizationRequest(BaseModel):
     parameters: Parameters
     skus: List[SKUInput]
+    segmentation_method: Optional[Dict[str, bool]] = None
 
 class SKUMetrics(BaseModel):
     average: float
@@ -52,6 +61,10 @@ class SKUMetrics(BaseModel):
     cost_percent: float
     abc_desc: str
     service_level: float
+    z_score: float = 0.0
+    optimum_supplier_name: Optional[str] = None
+    supplier_count: int = 0
+    kraljic_category: str = "Rutinario/No Crítico"
 
 class SKUOutput(BaseModel):
     sku_id: str

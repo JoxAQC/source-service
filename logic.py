@@ -9,6 +9,7 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
 
     # 1. Prepare data
     data = []
+    suppliers_data = []
     for sku in skus:
         data.append({
             "sku_id": sku.sku_id,
@@ -16,10 +17,24 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
             "stock": sku.stock,
             "unit_cost": sku.unit_cost,
             "lead_time": sku.lead_time,
-            "history": sku.history
+            "history": sku.history,
+            "sku_service_level": getattr(sku, 'service_level', None)
         })
+        if getattr(sku, 'suppliers', None):
+            for supp in sku.suppliers:
+                suppliers_data.append({
+                    "sku_id": sku.sku_id,
+                    "supplier_name": supp.supplier_name,
+                    "supplier_price": supp.supplier_price,
+                    "lead_time_avg": supp.lead_time_dias,
+                    "lead_time_std": supp.lead_time_std_dias
+                })
     
     df = pd.DataFrame(data)
+    if suppliers_data:
+        df_suppliers = pd.DataFrame(suppliers_data)
+    else:
+        df_suppliers = pd.DataFrame(columns=["sku_id", "supplier_name", "supplier_price", "lead_time_avg", "lead_time_std"])
 
     # 2. Vectorized Calculations
     
@@ -133,57 +148,115 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
         
         return config
 
-    # Apply configuration
-    df['config_ss'] = df.apply(lambda r: get_segment_params(r).ss if get_segment_params(r) else 0, axis=1)
-    df['config_rop'] = df.apply(lambda r: get_segment_params(r).rop if get_segment_params(r) else 0, axis=1)
+    # Apply configuration for config_max_lot
     df['config_max_lot'] = df.apply(lambda r: get_segment_params(r).max_lot if get_segment_params(r) else 0, axis=1)
 
-    # 10. Suggested Calculations
-    # SS = Average * Factor_SS (Months)
-    df['ss_calculated'] = np.ceil(df['average'] * df['config_ss'])
-    
-    # ROP = (Average * Lead Time Months) + SS
-    # Lead time is in days. Convert to months: lead_time / 30
-    df['rop_calculated'] = np.ceil((df['average'] * (df['config_rop'])) + df['ss_calculated'])
-    
-    # Lot = Average * Factor_Lot (Months)
-    df['lot_calculated'] = np.ceil(df['average'] * df['config_max_lot'] + df['rop_calculated'])
-
-    # Service Level Calculation
-    
+    # 10. Suggested Calculations with Probabilistic Approach & Supplier Optimization
     from statistics import NormalDist
-    
-    def calculate_service_level(row):
-        # BH6 = avg_lt_months
-        # BE6 = std_dev
-        # BF6 = average
-        # BG6 = std_lt_months
-        # Combined Error = SQRT((BH6 * BE6^2) + (BF6^2) * BG6^2)
-        
-        avg = row['average']
-        std = row['std_dev']
-        
-        term1 = params.avg_lt_months * (std ** 2)
-        term2 = (avg ** 2) * (params.std_lt_months ** 2)
-        
-        combined_error = np.sqrt(term1 + term2)
-        
-        # Service Level = SI.ERROR(DISTR.NORM.ESTAND.N(AV6/BI6;VERDADERO);0)
-        # AV6 = ss_calculated
-        # BI6 = combined_error
-        
-        if combined_error == 0:
-            return 0.0
-            
-        z_score = row['ss_calculated'] / combined_error
-        
-        # CDF of standard normal distribution
-        try:
-            return NormalDist().cdf(z_score)
-        except:
-            return 0.0
+    holding_rate = 0.20
 
-    df['service_level'] = df.apply(calculate_service_level, axis=1)
+    def optimize_inventory(row):
+        sku_id = row['sku_id']
+        sku_sl = row.get('sku_service_level')
+        target_ns = sku_sl if pd.notnull(sku_sl) else getattr(params, 'service_level', 95.0)
+        sl_val = target_ns if target_ns <= 1.0 else target_ns / 100.0
+        
+        try:
+            sl_val = min(max(sl_val, 0.0001), 0.9999)
+            z_score = NormalDist().inv_cdf(sl_val)
+        except:
+            z_score = 0.0
+            
+        avg_d = row['average']
+        std_d = row['std_dev']
+        current_unit_cost = row['unit_cost']
+        current_lt_days = row['lead_time']
+        
+        best_supplier_name = None
+        min_total_cost = float('inf')
+        best_ss = 0
+        best_rop = 0
+        best_lt_days = current_lt_days
+        supplier_count = 0
+        
+        if sku_id in df_suppliers['sku_id'].values:
+            sku_suppliers = df_suppliers[df_suppliers['sku_id'] == sku_id]
+            supplier_count = len(sku_suppliers)
+            
+            for _, supp in sku_suppliers.iterrows():
+                lt_avg_months = supp['lead_time_avg'] / 30.0
+                lt_std_months = supp['lead_time_std'] / 30.0
+                price = supp['supplier_price']
+                
+                term_demand = lt_avg_months * (std_d ** 2)
+                term_leadtime = (avg_d ** 2) * (lt_std_months ** 2)
+                combined_error = np.sqrt(term_demand + term_leadtime)
+                
+                ss_calc = z_score * combined_error
+                rop_calc = (avg_d * lt_avg_months) + ss_calc
+                
+                annual_demand = avg_d * 12
+                purchase_cost = annual_demand * price
+                holding_cost = ss_calc * price * holding_rate
+                
+                total_cost = purchase_cost + holding_cost
+                
+                if total_cost < min_total_cost:
+                    min_total_cost = total_cost
+                    best_supplier_name = supp['supplier_name']
+                    best_ss = ss_calc
+                    best_rop = rop_calc
+                    best_lt_days = supp['lead_time_avg']
+        else:
+            lt_avg_months = current_lt_days / 30.0
+            lt_std_months = getattr(params, 'std_lt_months', 0.0)
+            
+            term_demand = lt_avg_months * (std_d ** 2)
+            term_leadtime = (avg_d ** 2) * (lt_std_months ** 2)
+            combined_error = np.sqrt(term_demand + term_leadtime)
+            
+            best_ss = z_score * combined_error
+            best_rop = (avg_d * lt_avg_months) + best_ss
+            best_lt_days = current_lt_days
+            supplier_count = 0
+            
+        return pd.Series({
+            'z_score': z_score,
+            'ss_calculated': np.ceil(best_ss) if best_ss > 0 else 0,
+            'rop_calculated': np.ceil(best_rop) if best_rop > 0 else 0,
+            'optimum_supplier_name': best_supplier_name,
+            'lead_time_optimized': best_lt_days,
+            'supplier_count': supplier_count,
+            'service_level_target': sl_val
+        })
+
+    opt_results = df.apply(optimize_inventory, axis=1)
+    df = pd.concat([df, opt_results], axis=1)
+    
+    # Lot Calculation
+    df['lot_calculated'] = np.ceil(df['average'] * df['config_max_lot'] + df['rop_calculated'])
+    df['service_level'] = df['service_level_target']
+    
+    # Kraljic segmentation
+    max_lead_time = df['lead_time_optimized'].max()
+    if pd.isna(max_lead_time) or max_lead_time == 0:
+        max_lead_time = 30
+        
+    def get_kraljic(row):
+        abc = row.get("abc", "C")
+        lt = row['lead_time_optimized']
+        sup_count = row['supplier_count']
+        
+        is_mono_proveedor = 1 if sup_count <= 1 else 0
+        abc_score = 1.0 if abc == 'A' else (0.5 if abc == 'B' else 0.2)
+        x_score = (is_mono_proveedor * 0.7) + ((lt / max_lead_time) * 0.3)
+        
+        if abc_score >= 0.7 and x_score >= 0.5: return "Estratégico"
+        elif abc_score >= 0.7 and x_score < 0.5: return "Palanca"
+        elif abc_score < 0.7 and x_score >= 0.5: return "Cuello de Botella"
+        else: return "Rutinario/No Crítico"
+        
+    df['kraljic_category'] = df.apply(get_kraljic, axis=1)
 
     # Debug Printing
     print("\nDEBUG: Classification & Metrics (Short Summary)")
@@ -191,7 +264,8 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
     debug_cols = [
         'sku_id', 'average', 'cv', 'stability', 
         'annual_cost', 'cost_percent', 'accumulated_cost_percent',
-        'abc_desc', 'abc', 'xyz', 'ss_calculated', 'rop_calculated', 'lot_calculated', 'service_level'
+        'abc_desc', 'abc', 'xyz', 'ss_calculated', 'rop_calculated', 'lot_calculated', 'service_level',
+        'kraljic_category', 'optimum_supplier_name'
     ]
     # Check if cols exist (paranoid check, though valid per logic)
     print(df[debug_cols].to_markdown(index=False, floatfmt=".2f"))
@@ -201,9 +275,6 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
 
     # Format Output
     results = []
-    # Sort back to original order or keep sorted by Pareto? 
-    # Usually preserving input order is nice, but Pareto sort is also useful. 
-    # Let's sort by sku_id or keep Pareto. User didn't specify. Pareto order is usually expected in result list for ABC analysis.
     
     for _, row in df.iterrows():
         metrics = SKUMetrics(
@@ -219,7 +290,11 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
             annual_cost=float(row['annual_cost']),
             cost_percent=float(row['cost_percent']),
             abc_desc=row['abc_desc'],
-            service_level=float(row['service_level'])
+            service_level=float(row['service_level']),
+            z_score=float(row['z_score']),
+            optimum_supplier_name=str(row['optimum_supplier_name']) if pd.notnull(row['optimum_supplier_name']) else None,
+            supplier_count=int(row['supplier_count']),
+            kraljic_category=str(row['kraljic_category'])
         )
         results.append(SKUOutput(sku_id=row['sku_id'], metrics=metrics))
         
