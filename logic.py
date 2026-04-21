@@ -97,23 +97,21 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
     df['accumulated_cost_percent'] = df['cost_percent'].cumsum()
 
     # Classification ABC
+    df['prev_accumulated'] = df['accumulated_cost_percent'] - df['cost_percent']
+    
     cost_low = params.thresholds.cost.low
     cost_high = params.thresholds.cost.high
 
-    def get_abc(accumulated):
-        if accumulated <= cost_low:
+    def get_abc(row):
+        # Si el acumulado anterior era menor al threshold, este producto entra a la categoría
+        if row['prev_accumulated'] < cost_low:
             return "A"
-        elif accumulated <= cost_high:
+        elif row['prev_accumulated'] < cost_high:
             return "B"
         else:
             return "C"
-    
-    # Adjust for ABC logic: strictly speaking, the first item that crosses the threshold might be the start of the next class,
-    # or the end of the previous. Standard Pareto includes the item that makes it cross usually in the higher class until cut off.
-    # Simple logic: <= 0.8 is A. If it jumps from 0.79 to 0.81, 0.81 is B? Or A? 
-    # Usually, if it's close to 0.8, it's A. Let's stick to the condition provided: <= low -> A.
-    
-    df['abc'] = df['accumulated_cost_percent'].apply(get_abc)
+            
+    df['abc'] = df.apply(get_abc, axis=1)
 
     # Add description for ABC (Alto/Medio/Bajo)
     def get_abc_desc(abc):
@@ -233,8 +231,34 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
     opt_results = df.apply(optimize_inventory, axis=1)
     df = pd.concat([df, opt_results], axis=1)
     
-    # Lot Calculation
-    df['lot_calculated'] = np.ceil(df['average'] * df['config_max_lot'] + df['rop_calculated'])
+    # -------------------------------------------------------------------------
+    # NUEVO CÁLCULO: Lote Económico (Q*) y Nivel Máximo (Max)
+    # -------------------------------------------------------------------------
+    # S = Costo administrativo de emitir una orden. Estimado inicial: $30
+    ordering_cost = getattr(params, 'ordering_cost', 30.0) 
+    # H = Costo de mantener inventario (asumimos 20% anual como estándar)
+    holding_rate = getattr(params, 'holding_rate', 0.20)
+
+    def calculate_q_star(row):
+        annual_demand = row['average'] * 12
+        # Utilizamos el costo unitario del SKU para calcular el costo de almacenamiento
+        holding_cost = row['unit_cost'] * holding_rate
+        
+        # Fórmula Q* = Raíz( (2 * D * S) / H )
+        if holding_cost > 0 and annual_demand > 0:
+            q_star = np.sqrt((2 * annual_demand * ordering_cost) / holding_cost)
+            return np.ceil(q_star)
+        
+        # Fallback a matriz antigua si el costo o la demanda son 0
+        return np.ceil((row['average'] * row['config_max_lot']) + row['rop_calculated'])
+
+    # 1. Calculamos el Lote a pedir (Q*)
+    df['lot_calculated'] = df.apply(calculate_q_star, axis=1)
+    
+    # 2. Calculamos el Nivel Máximo del almacén (ROP + Lote)
+    df['max_calculated'] = df['rop_calculated'] + df['lot_calculated']
+    
+    # 3. Asignamos el Service Level para el output
     df['service_level'] = df['service_level_target']
     
     # Kraljic segmentation
@@ -264,7 +288,7 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
     debug_cols = [
         'sku_id', 'average', 'cv', 'stability', 
         'annual_cost', 'cost_percent', 'accumulated_cost_percent',
-        'abc_desc', 'abc', 'xyz', 'ss_calculated', 'rop_calculated', 'lot_calculated', 'service_level',
+        'abc_desc', 'abc', 'xyz', 'ss_calculated', 'rop_calculated', 'lot_calculated', 'max_calculated', 'service_level',
         'kraljic_category', 'optimum_supplier_name'
     ]
     # Check if cols exist (paranoid check, though valid per logic)
@@ -286,6 +310,7 @@ def calculate_inventory_metrics(skus: List[SKUInput], params: Parameters) -> Lis
             ss_calculated=int(row['ss_calculated']),
             rop_calculated=int(row['rop_calculated']),
             lot_calculated=int(row['lot_calculated']),
+            max_calculated=int(row['max_calculated']),
             accumulated_cost_percent=float(row['accumulated_cost_percent']),
             annual_cost=float(row['annual_cost']),
             cost_percent=float(row['cost_percent']),
